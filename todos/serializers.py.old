@@ -1,0 +1,160 @@
+from rest_framework import serializers
+from django.contrib.auth.models import User
+from .models import Todo
+
+
+class UserSerializer(serializers.ModelSerializer):
+    """
+    User 시리얼라이저 (읽기 전용)
+    Spring의 DTO와 유사
+    """
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'email']
+        read_only_fields = ['id', 'username', 'email']
+
+
+class TodoSerializer(serializers.ModelSerializer):
+    """
+    Todo 시리얼라이저
+
+    Spring 비교:
+    - ModelSerializer ≈ DTO + @JsonProperty 조합
+    - SerializerMethodField ≈ @JsonGetter
+    - validate_* 메서드 ≈ @Valid + Custom Validator
+    """
+
+    # 중첩된 사용자 정보 (읽기 전용)
+    user = UserSerializer(read_only=True)
+
+    # 계산된 필드 (Property 기반)
+    is_overdue = serializers.BooleanField(read_only=True)
+
+    # 우선순위 표시명 (Enum의 display name)
+    priority_display = serializers.CharField(
+        source='get_priority_display',
+        read_only=True
+    )
+
+    # 사용자 ID (쓰기 전용, 생성/수정 시 사용)
+    user_id = serializers.IntegerField(write_only=True, required=False)
+
+    class Meta:
+        model = Todo
+        fields = [
+            'id',
+            'title',
+            'description',
+            'completed',
+            'priority',
+            'priority_display',
+            'due_date',
+            'user',
+            'user_id',
+            'is_overdue',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at', 'is_overdue']
+
+    def validate_title(self, value):
+        """
+        제목 유효성 검증
+        Spring의 @NotBlank와 유사
+        """
+        if not value or not value.strip():
+            raise serializers.ValidationError("제목은 필수입니다.")
+        if len(value) > 200:
+            raise serializers.ValidationError("제목은 200자를 초과할 수 없습니다.")
+        return value.strip()
+
+    def validate_priority(self, value):
+        """우선순위 유효성 검증"""
+        valid_priorities = [choice[0] for choice in Todo.Priority.choices]
+        if value not in valid_priorities:
+            raise serializers.ValidationError(
+                f"우선순위는 {valid_priorities} 중 하나여야 합니다."
+            )
+        return value
+
+    def validate(self, data):
+        """
+        객체 레벨 유효성 검증
+        Spring의 Custom Validator와 유사
+        """
+        # 마감일이 과거인지 확인
+        if 'due_date' in data and data['due_date']:
+            from django.utils import timezone
+            if data['due_date'] < timezone.now():
+                raise serializers.ValidationError({
+                    'due_date': '마감일은 현재 시간 이후여야 합니다.'
+                })
+
+        return data
+
+    def create(self, validated_data):
+        """
+        생성 로직
+        user_id를 제거하고 user 객체로 대체
+        """
+        user_id = validated_data.pop('user_id', None)
+        if user_id:
+            validated_data['user_id'] = user_id
+        elif 'user' not in validated_data:
+            # Request context에서 현재 사용자 가져오기
+            request = self.context.get('request')
+            if request and request.user:
+                validated_data['user'] = request.user
+
+        return super().create(validated_data)
+
+
+class TodoListSerializer(serializers.ModelSerializer):
+    """
+    목록용 간단한 시리얼라이저
+    필요한 필드만 포함하여 성능 최적화
+    """
+    priority_display = serializers.CharField(
+        source='get_priority_display',
+        read_only=True
+    )
+    user_username = serializers.CharField(
+        source='user.username',
+        read_only=True
+    )
+
+    class Meta:
+        model = Todo
+        fields = [
+            'id',
+            'title',
+            'completed',
+            'priority',
+            'priority_display',
+            'due_date',
+            'user_username',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+
+class TodoCreateUpdateSerializer(serializers.ModelSerializer):
+    """
+    생성/수정용 시리얼라이저
+    사용자 정보를 제외한 쓰기 가능 필드만 포함
+    """
+    class Meta:
+        model = Todo
+        fields = [
+            'title',
+            'description',
+            'completed',
+            'priority',
+            'due_date',
+        ]
+
+    def validate_title(self, value):
+        """제목 유효성 검증"""
+        if not value or not value.strip():
+            raise serializers.ValidationError("제목은 필수입니다.")
+        return value.strip()

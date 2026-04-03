@@ -1,0 +1,179 @@
+from rest_framework import viewsets, status, filters
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+from django_filters.rest_framework import DjangoFilterBackend
+from django.utils import timezone
+
+from .models import Todo
+from .serializers import (
+    TodoSerializer,
+    TodoListSerializer,
+    TodoCreateUpdateSerializer
+)
+
+
+class TodoViewSet(viewsets.ModelViewSet):
+    """
+    Todo ViewSet
+
+    Spring 비교:
+    - ViewSet ≈ @RestController + CRUD 메서드 자동 생성
+    - queryset ≈ Repository.findAll()
+    - permission_classes ≈ @PreAuthorize
+    - filter_backends ≈ Spring Data JPA Specification
+
+    자동 생성되는 엔드포인트:
+    - GET    /api/todos/          목록 조회
+    - POST   /api/todos/          생성
+    - GET    /api/todos/{id}/     상세 조회
+    - PUT    /api/todos/{id}/     전체 수정
+    - PATCH  /api/todos/{id}/     부분 수정
+    - DELETE /api/todos/{id}/     삭제
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    # 필터링 및 검색 백엔드
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+
+    # 필터 가능한 필드
+    filterset_fields = ['completed', 'priority']
+
+    # 검색 가능한 필드
+    search_fields = ['title', 'description']
+
+    # 정렬 가능한 필드
+    ordering_fields = ['created_at', 'priority', 'due_date']
+    ordering = ['-created_at']  # 기본 정렬
+
+    def get_queryset(self):
+        """
+        현재 사용자의 Todo만 조회
+        Spring의 @Query + Principal과 유사
+        """
+        return Todo.objects.filter(
+            user=self.request.user
+        ).select_related('user')  # N+1 문제 방지
+
+    def get_serializer_class(self):
+        """
+        액션에 따라 다른 Serializer 사용
+        목록 조회는 간단한 serializer, 상세는 전체 serializer
+        """
+        if self.action == 'list':
+            return TodoListSerializer
+        elif self.action in ['create', 'update', 'partial_update']:
+            return TodoCreateUpdateSerializer
+        return TodoSerializer
+
+    def perform_create(self, serializer):
+        """
+        생성 시 현재 사용자를 자동으로 설정
+        Spring의 @PrePersist와 유사
+        """
+        serializer.save(user=self.request.user)
+
+    # 커스텀 액션: 완료 처리
+    @action(detail=True, methods=['post'])
+    def complete(self, request, pk=None):
+        """
+        특정 Todo를 완료로 표시
+        POST /api/todos/{id}/complete/
+
+        Spring의 @PostMapping("/todos/{id}/complete")와 유사
+        """
+        todo = self.get_object()
+        todo.mark_complete()
+        serializer = self.get_serializer(todo)
+        return Response(serializer.data)
+
+    # 커스텀 액션: 미완료 처리
+    @action(detail=True, methods=['post'])
+    def incomplete(self, request, pk=None):
+        """
+        특정 Todo를 미완료로 표시
+        POST /api/todos/{id}/incomplete/
+        """
+        todo = self.get_object()
+        todo.mark_incomplete()
+        serializer = self.get_serializer(todo)
+        return Response(serializer.data)
+
+    # 커스텀 액션: 완료된 항목만 조회
+    @action(detail=False, methods=['get'])
+    def completed(self, request):
+        """
+        완료된 Todo 목록 조회
+        GET /api/todos/completed/
+        """
+        completed_todos = self.get_queryset().filter(completed=True)
+        page = self.paginate_queryset(completed_todos)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(completed_todos, many=True)
+        return Response(serializer.data)
+
+    # 커스텀 액션: 미완료 항목만 조회
+    @action(detail=False, methods=['get'])
+    def pending(self, request):
+        """
+        미완료 Todo 목록 조회
+        GET /api/todos/pending/
+        """
+        pending_todos = self.get_queryset().filter(completed=False)
+        page = self.paginate_queryset(pending_todos)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(pending_todos, many=True)
+        return Response(serializer.data)
+
+    # 커스텀 액션: 초과된 항목 조회
+    @action(detail=False, methods=['get'])
+    def overdue(self, request):
+        """
+        마감일이 지난 Todo 목록 조회
+        GET /api/todos/overdue/
+        """
+        now = timezone.now()
+        overdue_todos = self.get_queryset().filter(
+            completed=False,
+            due_date__lt=now
+        )
+        page = self.paginate_queryset(overdue_todos)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(overdue_todos, many=True)
+        return Response(serializer.data)
+
+    # 커스텀 액션: 통계 정보
+    @action(detail=False, methods=['get'])
+    def statistics(self, request):
+        """
+        사용자의 Todo 통계 정보
+        GET /api/todos/statistics/
+        """
+        queryset = self.get_queryset()
+        total = queryset.count()
+        completed = queryset.filter(completed=True).count()
+        pending = queryset.filter(completed=False).count()
+        overdue = queryset.filter(
+            completed=False,
+            due_date__lt=timezone.now()
+        ).count()
+
+        stats = {
+            'total': total,
+            'completed': completed,
+            'pending': pending,
+            'overdue': overdue,
+            'completion_rate': round((completed / total * 100), 2) if total > 0 else 0,
+        }
+        return Response(stats)

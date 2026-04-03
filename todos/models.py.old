@@ -1,0 +1,103 @@
+from django.db import models
+from django.contrib.auth.models import User
+
+
+class Todo(models.Model):
+    """
+    Todo 모델 - Spring의 @Entity와 유사
+
+    Spring JPA 비교:
+    - models.Model ≈ @Entity
+    - CharField ≈ @Column(length=200)
+    - ForeignKey ≈ @ManyToOne + @JoinColumn
+    - auto_now_add ≈ @CreatedDate
+    - auto_now ≈ @LastModifiedDate
+    """
+
+    # 우선순위 선택지
+    class Priority(models.IntegerChoices):
+        LOW = 1, '낮음'
+        MEDIUM = 2, '보통'
+        HIGH = 3, '높음'
+        URGENT = 4, '긴급'
+
+    # 기본 필드
+    title = models.CharField(
+        max_length=200,
+        verbose_name='제목',
+        help_text='할 일의 제목을 입력하세요'
+    )
+    description = models.TextField(
+        blank=True,
+        verbose_name='상세 설명',
+        help_text='할 일에 대한 상세한 설명 (선택사항)'
+    )
+    completed = models.BooleanField(
+        default=False,
+        verbose_name='완료 여부'
+    )
+    priority = models.IntegerField(
+        choices=Priority.choices,
+        default=Priority.MEDIUM,
+        verbose_name='우선순위'
+    )
+
+    # 관계 필드 (Spring의 @ManyToOne과 유사)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,  # 사용자 삭제 시 할 일도 삭제 (≈ orphanRemoval)
+        related_name='todos',      # 역참조 이름 (user.todos.all())
+        verbose_name='작성자'
+    )
+
+    # 타임스탬프 필드 (Spring의 Auditing과 유사)
+    created_at = models.DateTimeField(
+        auto_now_add=True,  # 생성 시 자동 설정
+        verbose_name='생성일시'
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True,      # 수정 시 자동 업데이트
+        verbose_name='수정일시'
+    )
+
+    # 마감일 (선택사항)
+    due_date = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='마감일'
+    )
+
+    class Meta:
+        # Spring의 @Table과 유사한 메타 설정
+        ordering = ['-created_at']  # 기본 정렬 (≈ @OrderBy)
+        verbose_name = '할 일'
+        verbose_name_plural = '할 일 목록'
+        indexes = [
+            models.Index(fields=['user', '-created_at']),  # 복합 인덱스
+            models.Index(fields=['completed']),
+        ]
+
+    def __str__(self):
+        """
+        문자열 표현 (Admin 패널 등에서 사용)
+        Spring의 toString()과 유사
+        """
+        return f"{self.title} ({'완료' if self.completed else '진행중'})"
+
+    def mark_complete(self):
+        """완료 처리 메서드"""
+        self.completed = True
+        self.save()
+
+    def mark_incomplete(self):
+        """미완료 처리 메서드"""
+        self.completed = False
+        self.save()
+
+    @property
+    def is_overdue(self):
+        """마감일 초과 여부 (Property - getter 메서드)"""
+        if self.due_date and not self.completed:
+            from django.utils import timezone
+            return timezone.now() > self.due_date
+        return False
